@@ -23,24 +23,11 @@ dependencies {
 }
 
 // ── Bundled plugin jar ─────────────────────────────────────────────────────
-// The final deployable jar = :core classes + resources + the REOBF'd :nms:v1_21_5 adapter classes.
-// Paper's PluginRemapper remaps the (mojang→spigot) nms references in the reobf classes at load.
-// Ensure the nms subprojects are configured first so their paperweight `reobfJar` tasks exist.
-val nmsVersions = listOf("5", "6", "7", "8", "9", "10", "11")
-nmsVersions.forEach { v -> evaluationDependsOn(":nms:v1_21_$v") }
-val nmsReobfJars = nmsVersions.associateWith { v ->
-    project(":nms:v1_21_$v").tasks.named("reobfJar")
-}
+// The final deployable jar = :core classes + resources + the 26.2 and 26.3 adapter classes.
+// This fork only targets Paper 26.2+, so the 1.21.x adapters are not built or bundled.
 
 tasks.shadowJar {
     archiveClassifier.set("")
-    // Pull in each version adapter's remapped NMS classes (not the mojang-mapped ones).
-    nmsReobfJars.forEach { (v, reobfJar) ->
-        dependsOn(reobfJar)
-        from(zipTree(reobfJar.map { it.outputs.files.singleFile })) {
-            include("dev/zeffut/flashbackserver/version/v1_21_$v/**")
-        }
-    }
     // Paper 26.1+ runs Mojang-mapped plugins, so these adapters must not be reobfuscated.
     val mojangMappedNms = listOf("v26_2", "v26_3")
     mojangMappedNms.forEach { nms ->
