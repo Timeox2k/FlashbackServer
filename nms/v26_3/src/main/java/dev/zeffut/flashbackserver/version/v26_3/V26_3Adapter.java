@@ -22,6 +22,8 @@ import net.minecraft.network.protocol.configuration.ClientboundUpdateEnabledFeat
 import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
 import net.minecraft.network.protocol.game.*;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
@@ -51,7 +53,8 @@ import java.util.logging.Logger;
  *   <li>{@link #configActions} — configuration_packet × N (features, registry, tags)</li>
  *   <li>{@link #loginAction} — game_packet (ClientboundLoginPacket)</li>
  *   <li>create_local_player — inserted by core's SnapshotBuilder, not this adapter</li>
- *   <li>{@link #postLoginActions} — position, player-info, chunks (game_packet × N)</li>
+ *   <li>{@link #postLoginActions} — player-info, chunks, other players' info, the camera's own
+ *       entity data and every tracked entity (game_packet × N)</li>
  * </ol>
  */
 public final class V26_3Adapter implements VersionAdapter {
@@ -236,7 +239,88 @@ public final class V26_3Adapter implements VersionAdapter {
             }
         }
 
+        // Everything below is state a real client already holds when a recording starts, but
+        // that the live stream only carries when it changes. Without it a recording that starts
+        // mid-session shows no other players, no NPCs and no skin layers or cape on the camera.
+        actions.addAll(listedPlayerActions(sp, craft));
+        actions.addAll(ownEntityDataActions(sp));
+        actions.addAll(trackedEntityActions(sp, level));
         return actions;
+    }
+
+    /**
+     * Player-info entries for every other player this client can see, so the player entities
+     * added by {@link #trackedEntityActions} have a profile (and skin) to render with.
+     */
+    private static List<ReplayAction> listedPlayerActions(ServerPlayer sp, CraftPlayer craft) {
+        List<ServerPlayer> listed = new ArrayList<>();
+        for (ServerPlayer other : sp.level().getServer().getPlayerList().getPlayers()) {
+            if (other != sp && craft.canSee(other.getBukkitEntity())) listed.add(other);
+        }
+        if (listed.isEmpty()) return List.of();
+        ClientboundPlayerInfoUpdatePacket packet = new ClientboundPlayerInfoUpdatePacket(
+                EnumSet.of(
+                        ClientboundPlayerInfoUpdatePacket.Action.ADD_PLAYER,
+                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_GAME_MODE,
+                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LISTED,
+                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LATENCY,
+                        ClientboundPlayerInfoUpdatePacket.Action.UPDATE_DISPLAY_NAME),
+                listed);
+        return List.of(new ReplayAction(GAME_PACKET, encodeGamePacket(sp, packet)));
+    }
+
+    /**
+     * The recorded player's own synced data. create_local_player spawns the camera entity with
+     * default data, which hides the cape and every skin layer (they are bits of
+     * {@code DATA_PLAYER_MODE_CUSTOMISATION}) until the player happens to change them.
+     */
+    private static List<ReplayAction> ownEntityDataActions(ServerPlayer sp) {
+        List<SynchedEntityData.DataValue<?>> values = sp.getEntityData().getNonDefaultValues();
+        if (values == null || values.isEmpty()) return List.of();
+        return List.of(new ReplayAction(GAME_PACKET,
+                encodeGamePacket(sp, new ClientboundSetEntityDataPacket(sp.getId(), values))));
+    }
+
+    /**
+     * Pairing packets for every entity the server is currently tracking for this player, built by
+     * the same {@code ServerEntity#sendPairingData} a real client receives when the entity comes
+     * into range. Using the tracker's own {@code seenBy} set keeps per-player visibility
+     * ({@code Player#hideEntity}, vanish plugins) intact.
+     *
+     * <p>Spawns are written first so that passenger and leash packets never reference an entity
+     * the client has not seen yet.
+     */
+    @SuppressWarnings("unchecked")
+    private static List<ReplayAction> trackedEntityActions(ServerPlayer sp, ServerLevel level) {
+        List<ReplayAction> spawns = new ArrayList<>();
+        List<ReplayAction> rest = new ArrayList<>();
+        for (ChunkMap.TrackedEntity tracked : level.getChunkSource().chunkMap.entityMap.values()) {
+            if (!tracked.seenBy.contains(sp.connection)) continue;
+            List<Packet<?>> pairing = new ArrayList<>();
+            try {
+                tracked.serverEntity.sendPairingData(sp, pairing::add);
+            } catch (RuntimeException e) {
+                LOG.warning("Could not snapshot an entity for " + sp.getScoreboardName() + ": "
+                        + e.getClass().getSimpleName() + ": " + e.getMessage());
+                continue;
+            }
+            for (Packet<?> packet : pairing) {
+                List<Packet<?>> flat = new ArrayList<>();
+                if (packet instanceof BundlePacket<?> bundle) {
+                    for (Packet<?> sub : bundle.subPackets()) flat.add(sub);
+                } else {
+                    flat.add(packet);
+                }
+                for (Packet<?> single : flat) {
+                    if (single instanceof BundleDelimiterPacket<?>) continue;
+                    ReplayAction action = new ReplayAction(GAME_PACKET,
+                            encodeGamePacket(sp, (Packet<? super ClientGamePacketListener>) single));
+                    (single instanceof ClientboundAddEntityPacket ? spawns : rest).add(action);
+                }
+            }
+        }
+        spawns.addAll(rest);
+        return spawns;
     }
 
     // ─── VersionAdapter: decode ───────────────────────────────────────────────
@@ -380,7 +464,27 @@ public final class V26_3Adapter implements VersionAdapter {
                 }
                 if (message instanceof BundleDelimiterPacket<?>) return List.of();
                 if (message instanceof Packet<?>) return List.of(message);
-                return List.of(); // ByteBufs and anything else the pipeline carries
+                if (message instanceof ByteBuf raw && raw.isReadable()) return decodeRaw(raw);
+                return List.of(); // anything else the pipeline carries
+            }
+
+            /**
+             * Plugins built on packetevents (holograms, packet NPCs) write packets that are
+             * already encoded, so they reach this handler as a {@code ByteBuf} of
+             * {@code varint id + payload} instead of a {@code Packet}. Decoding them back into a
+             * packet lets them go through the same refused-packet filter and re-encode as
+             * everything else. A buffer that does not decode cleanly and completely is not a
+             * single play packet and is skipped. The buffer itself is never consumed.
+             */
+            private List<Object> decodeRaw(ByteBuf raw) {
+                ByteBuf view = raw.duplicate();
+                try {
+                    Packet<?> packet = codec.decode(view);
+                    if (view.isReadable()) return List.of();
+                    return expand(packet);
+                } catch (Exception e) {
+                    return List.of();
+                }
             }
 
             @Override
