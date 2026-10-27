@@ -15,7 +15,7 @@ clips:
 telemetry:
   # Anonymous, opt-out usage telemetry (no player data, no IPs). Set to false to disable.
   # Sent: server platform/version, plugin version, recording/clip counts & sizes, error class names.
-  enabled: true
+  enabled: false
   posthog:
     # PostHog ingestion host. Use https://eu.i.posthog.com if your PostHog project is on EU Cloud.
     host: "https://us.i.posthog.com"

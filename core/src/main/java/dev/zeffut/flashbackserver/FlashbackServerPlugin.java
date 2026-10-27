@@ -36,7 +36,7 @@ public final class FlashbackServerPlugin extends JavaPlugin {
         java.nio.file.Path clipsDir = getDataFolder().toPath().resolve("clips");
         try { java.nio.file.Files.createDirectories(clipsDir); } catch (java.io.IOException e) { throw new RuntimeException(e); }
 
-        boolean telemetryEnabled = getConfig().getBoolean("telemetry.enabled", true);
+        boolean telemetryEnabled = getConfig().getBoolean("telemetry.enabled", false);
         String phHost = getConfig().getString("telemetry.posthog.host", "https://us.i.posthog.com");
         String phKey = getConfig().getString("telemetry.posthog.project-key", "");
         Telemetry telemetry = new Telemetry(telemetryEnabled, phHost, phKey,
