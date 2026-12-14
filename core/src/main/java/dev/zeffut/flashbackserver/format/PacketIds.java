@@ -27,14 +27,15 @@ public final class PacketIds {
      * Protocol version → clientbound PLAY packet ids.
      *
      * <p>770 = MC 1.21.5 (confirmed via docs/research/r3-spike.md).
-     * 776 = MC 26.2 and 777 = MC 26.3 are derived from each version's
+     * 776 = MC 26.2, 777 = MC 26.3 and 778 = MC 26.4 are derived from each version's
      * {@code GameProtocols.CLIENTBOUND_TEMPLATE} registration order (bundle delimiter is id 0).
      * Add rows per supported version.
      */
     private static final Map<Integer, Ids> TABLE = Map.of(
         770, new Ids(43, 65, 39, 63),
         776, new Ids(48, 70, 44, 68),
-        777, new Ids(49, 71, 45, 69)
+        777, new Ids(49, 71, 45, 69),
+        778, new Ids(50, 72, 46, 70)
     );
 
     private PacketIds() {}
